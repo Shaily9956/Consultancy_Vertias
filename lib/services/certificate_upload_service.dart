@@ -36,6 +36,42 @@ class CertificateService {
     };
   }
 
+static Future<CertificateUploadResponse> getCertificate({
+    String? token,
+  }) async {
+    final headers = await _authHeaders(token);
+    final response = await http.get(
+      Uri.parse('${ApiConfig.baseUrl}candidate-certificate'),
+      headers: headers,
+    );
+
+    debugPrint(
+      '[CertificateService.getCertificate] HTTP ${response.statusCode} | body: ${response.body}',
+    );
+
+    final dynamic decoded;
+    try {
+      decoded = jsonDecode(response.body);
+    } on FormatException {
+      throw FormatException(
+        'Invalid server response (HTTP ${response.statusCode}).',
+      );
+    }
+    if (decoded is! Map<String, dynamic>) {
+      throw FormatException(
+        'Unexpected server response (HTTP ${response.statusCode}).',
+      );
+    }
+
+    final result = CertificateUploadResponse(
+      statusCode: response.statusCode,
+      data: decoded,
+    );
+    debugPrint(
+      '[CertificateService.getCertificate] statusCode=${result.statusCode}, response_code=${result.apiResponseCode}, isSuccess=${result.isSuccess}',
+    );
+    return result;
+  }
  
    
 

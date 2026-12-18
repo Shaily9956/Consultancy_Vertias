@@ -61,7 +61,7 @@ class ProfileService {
     required String name,
     String? password,
     String? confirmPassword,
-    String? photoPath,
+    String? photoPath, 
   }) async {
     final headers = await _authHeaders(token);
     final request = http.MultipartRequest(

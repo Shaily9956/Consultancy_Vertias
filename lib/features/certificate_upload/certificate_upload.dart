@@ -1,10 +1,8 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:my_app/Footer/Footer.dart';
-import 'package:my_app/core/session_manager.dart';
 import 'package:my_app/services/certificate_upload_service.dart';
 import 'package:my_app/widgets/app_alert.dart';
 import 'package:my_app/widgets/header.dart';
@@ -32,58 +30,148 @@ class _CertificationUploadPageState extends State<CertificationUploadPage> {
   final ImagePicker _picker = ImagePicker();
 
   File? selectedFile;
+  String? existingCertificateUrl;
+  bool isLoading = false;
   bool isSubmitting = false;
 
   @override
   void initState() {
     super.initState();
-    _loadAuthData();
+    fetchCertificateData();
   }
 
   // -----------------------------------------------------
-  // LOAD SAVED AUTH USER DATA INTO READ-ONLY FIELDS
+  // FETCH CANDIDATE CERTIFICATE DATA
   // -----------------------------------------------------
-  Future<void> _loadAuthData() async {
-    try {
-      final dynamic rawUser = await SessionManager.getUser();
-      if (!mounted || rawUser == null) return;
+  Future<void> fetchCertificateData() async {
+    if (isLoading) return;
+    setState(() => isLoading = true);
 
-      Map<String, dynamic>? user;
-      if (rawUser is Map<String, dynamic>) {
-        user = rawUser;
-      } else if (rawUser is Map) {
-        user = Map<String, dynamic>.from(rawUser);
-      } else if (rawUser is String && rawUser.isNotEmpty) {
-        final decoded = jsonDecode(rawUser);
-        if (decoded is Map<String, dynamic>) {
-          user = decoded;
-        } else if (decoded is Map) {
-          user = Map<String, dynamic>.from(decoded);
+    try {
+      final res = await CertificateService.getCertificate();
+      debugPrint(
+        '[fetchCertificateData] status=${res.statusCode} data=${res.data}',
+      );
+      if (!mounted) return;
+
+      if (!res.isSuccess) {
+        final msg = (res.data['response_message'] ?? res.data['message'] ?? '')
+            .toString()
+            .trim();
+        await AppAlert.show(
+          context,
+          title: 'Load Failed',
+          message: msg.isEmpty ? 'Unable to load certificate details.' : msg,
+          isError: true,
+        );
+        return;
+      }
+
+      Map<String, dynamic> extractMap(dynamic source) {
+        if (source is List && source.isNotEmpty && source.first is Map) {
+          source = source.first;
+        }
+        if (source is Map) {
+          final map = Map<String, dynamic>.from(source);
+          for (final key in [
+            'data',
+            'result',
+            'certificate',
+            'candidate',
+            'details',
+          ]) {
+            final nested = map[key];
+            if (nested is Map) {
+              return extractMap(nested);
+            }
+            if (nested is List && nested.isNotEmpty && nested.first is Map) {
+              return Map<String, dynamic>.from(nested.first as Map);
+            }
+          }
+          return map;
+        }
+        return <String, dynamic>{};
+      }
+
+      String readValue(Map<String, dynamic> map, List<String> keys) {
+        for (final k in keys) {
+          final v = map[k];
+          if (v != null &&
+              v.toString().trim().isNotEmpty &&
+              v.toString().trim() != 'null') {
+            return v.toString().trim();
+          }
+        }
+        return '';
+      }
+
+      final info = extractMap(res.data);
+
+      final name = readValue(info, ['name', 'candidate_name', 'full_name']);
+      final email = readValue(info, ['email', 'email_address']);
+      final phone = readValue(info, [
+        'phoneno',
+        'phone',
+        'phone_number',
+        'mobile',
+        'mobile_no',
+      ]);
+      final regNo = readValue(info, [
+        'registration_no',
+        'reg_no',
+        'registration_number',
+        'roll_no',
+      ]);
+      final courseName = readValue(info, [
+        'course_name',
+        'course',
+        'course_title',
+      ]);
+      final feedback = readValue(info, ['feedback', 'remarks', 'comment']);
+
+      final doc = readValue(info, [
+        'document_url',
+        'document',
+        'certificate_url',
+        'certificate_image',
+        'document_new',
+      ]);
+
+      String? resolvedDocUrl;
+      if (doc.isNotEmpty) {
+        if (doc.startsWith('http://') || doc.startsWith('https://')) {
+          resolvedDocUrl = doc;
+        } else {
+          resolvedDocUrl =
+              'https://digiexmedia.com/${doc.replaceFirst(RegExp(r'^/'), '')}';
         }
       }
 
-      if (!mounted || user == null) return;
-
       setState(() {
-        // Adjust key names if your login API uses different ones
-        nameController.text =
-            (user!['name'] ?? user['full_name'] ?? '').toString();
-        emailController.text = (user['email'] ?? '').toString();
-        phoneController.text =
-            (user['phone'] ?? user['phone_no'] ?? user['mobile'] ?? '')
-                .toString();
-        regNoController.text =
-            (user['reg_no'] ??
-                    user['registration_no'] ??
-                    user['registration_number'] ??
-                    user['roll_no'] ??
-                    '')
-                .toString();
-        courseNameController.text =
-            (user['course_name'] ?? user['course'] ?? '').toString();
+        nameController.text = name;
+        emailController.text = email;
+        phoneController.text = phone;
+        regNoController.text = regNo;
+        courseNameController.text = courseName;
+        feedbackController.text = feedback;
+        existingCertificateUrl = resolvedDocUrl;
       });
+
+      debugPrint(
+        '[fetchCertificateData] populated -> name="$name", email="$email", '
+        'phone="$phone", regNo="$regNo", course="$courseName", doc="$resolvedDocUrl"',
+      );
     } catch (e) {
-      debugPrint('[CertificationUploadPage] Failed to load auth data: $e');
+      debugPrint('fetchCertificateData error: $e');
+      if (!mounted) return;
+      await AppAlert.show(
+        context,
+        title: 'Error',
+        message: 'Failed to load certificate details: $e',
+        isError: true,
+      );
+    } finally {
+      if (mounted) setState(() => isLoading = false);
     }
   }
 
@@ -130,7 +218,9 @@ class _CertificationUploadPageState extends State<CertificationUploadPage> {
         documentPath: selectedFile?.path,
       );
 
-      final message = result.data["response_message"]?.toString().trim();
+      final message = (result.data["response_message"] ?? result.data["message"])
+          ?.toString()
+          .trim();
       if (result.isSuccess) {
         alertTitle = "Success!";
         alertMessage = (message == null || message.isEmpty)
@@ -175,6 +265,10 @@ class _CertificationUploadPageState extends State<CertificationUploadPage> {
       message: alertMessage,
       isError: isError,
     );
+
+    if (!isError && mounted) {
+      await fetchCertificateData();
+    }
   }
 
   // -----------------------------------------------------
@@ -193,9 +287,10 @@ class _CertificationUploadPageState extends State<CertificationUploadPage> {
         const SizedBox(height: 5),
         TextFormField(
           controller: controller,
+          enabled: true,
           readOnly: readOnly,
           keyboardType: keyboardType,
-          style: const TextStyle(color: Colors.black),
+          style: const TextStyle(color: Colors.black, fontSize: 15),
           decoration: const InputDecoration(
             filled: true,
             fillColor: Colors.white,
@@ -214,6 +309,21 @@ class _CertificationUploadPageState extends State<CertificationUploadPage> {
           selectedFile!,
           height: 120,
           fit: BoxFit.contain,
+        ),
+      );
+    }
+
+    if (existingCertificateUrl != null && existingCertificateUrl!.isNotEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Image.network(
+          existingCertificateUrl!,
+          height: 120,
+          fit: BoxFit.contain,
+          errorBuilder: (_, __, ___) => const Text(
+            'Unable to load existing certificate image',
+            style: TextStyle(color: Colors.grey),
+          ),
         ),
       );
     }
@@ -237,6 +347,8 @@ class _CertificationUploadPageState extends State<CertificationUploadPage> {
   // -----------------------------------------------------
   @override
   Widget build(BuildContext context) {
+    final bool isBusy = isLoading || isSubmitting;
+
     return Scaffold(
       backgroundColor: const Color(0xfff4f6f9),
       appBar: const Header(),
@@ -266,12 +378,25 @@ class _CertificationUploadPageState extends State<CertificationUploadPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
-                            "Certification Upload",
-                            style: TextStyle(
-                              fontSize: 24,
-                              fontWeight: FontWeight.bold,
-                            ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text(
+                                "Certification Upload",
+                                style: TextStyle(
+                                  fontSize: 24,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              if (isLoading)
+                                const SizedBox(
+                                  width: 22,
+                                  height: 22,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.5,
+                                  ),
+                                ),
+                            ],
                           ),
                           const SizedBox(height: 25),
                           Row(
@@ -326,7 +451,7 @@ class _CertificationUploadPageState extends State<CertificationUploadPage> {
                           ),
                           const SizedBox(height: 5),
                           InkWell(
-                            onTap: isSubmitting ? null : pickDocument,
+                            onTap: isBusy ? null : pickDocument,
                             child: Container(
                               height: 55,
                               decoration: BoxDecoration(
@@ -336,10 +461,12 @@ class _CertificationUploadPageState extends State<CertificationUploadPage> {
                                   color: Colors.grey.shade400,
                                 ),
                               ),
-                              child: const Center(
+                              child: Center(
                                 child: Text(
-                                  "Choose Image",
-                                  style: TextStyle(fontSize: 16),
+                                  selectedFile == null
+                                      ? "Choose Image"
+                                      : "Change Image (${selectedFile!.path.split(Platform.pathSeparator).last})",
+                                  style: const TextStyle(fontSize: 16),
                                 ),
                               ),
                             ),
@@ -353,6 +480,7 @@ class _CertificationUploadPageState extends State<CertificationUploadPage> {
                           const SizedBox(height: 5),
                           TextFormField(
                             controller: feedbackController,
+                            readOnly: isLoading,
                             maxLines: 4,
                             validator: (v) =>
                                 (v == null || v.trim().isEmpty)
@@ -375,8 +503,7 @@ class _CertificationUploadPageState extends State<CertificationUploadPage> {
                                     vertical: 14,
                                   ),
                                 ),
-                                onPressed:
-                                    isSubmitting ? null : updateCertificate,
+                                onPressed: isBusy ? null : updateCertificate,
                                 child: isSubmitting
                                     ? const SizedBox(
                                         width: 18,
@@ -396,7 +523,7 @@ class _CertificationUploadPageState extends State<CertificationUploadPage> {
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: const Color(0xfff1565c),
                                 ),
-                                onPressed: isSubmitting
+                                onPressed: isBusy
                                     ? null
                                     : () => Navigator.pop(context),
                                 child: const Text(
